@@ -7,20 +7,54 @@ from langgraph.types import Command
 THREAD_ID = "multi-agent-demo"
 
 
+def clean_response(response):
+    """
+    Extract readable text from Gemini response content.
+    Supports both string and content-block formats.
+    """
+
+    if isinstance(response, str):
+        return response
+
+    if isinstance(response, list):
+
+        text_parts = []
+
+        for block in response:
+
+            if isinstance(block, dict):
+
+                if block.get("type") == "text":
+                    text_parts.append(block.get("text", ""))
+
+        return "\n".join(text_parts)
+
+    return str(response)
+
+
 def display_result(result):
 
     print("\n========== WORKFLOW RESULT ==========")
 
-    print("\nSelected Agent:", result["next_agent"])
-    print("\nAgent Response:")
-    print(result["agent_response"])
+    print("\nSelected Agent:", result.get("next_agent", "N/A"))
 
-    print("\nExecution Status:", result["execution_status"])
-    print("Human Approval:", result["human_approval"])
+    print("\nAgent Response:")
+
+    response = clean_response(
+        result.get("agent_response", "No response available.")
+    )
+
+    print(response)
+
+    print("\nExecution Status:",
+          result.get("execution_status", "N/A"))
+
+    print("Human Approval:",
+          result.get("human_approval", None))
 
     print("\nExecution History:")
 
-    for message in result["messages"]:
+    for message in result.get("messages", []):
         print("-", message)
 
     print("\n=====================================")
@@ -66,9 +100,7 @@ def main():
 
         choice = input("\nSelect option (1/2): ").strip()
 
-        # ==================================
         # START NEW WORKFLOW
-        # ==================================
 
         if choice == "1":
 
@@ -96,7 +128,6 @@ def main():
                 config=config
             )
 
-            # Check for pending interruption
             if result.get("__interrupt__"):
 
                 print("\n===================================")
@@ -106,28 +137,22 @@ def main():
                 for interruption in result["__interrupt__"]:
                     print(interruption.value)
 
+                print("\nWorkflow paused and saved in SQLite.")
                 print(
-                    "\nWorkflow paused and saved in SQLite."
-                )
-
-                print(
-                    "Close the application and run it again "
-                    "to test resume."
+                    "Restart the application and select option 2 "
+                    "to resume."
                 )
 
                 return
 
             display_result(result)
 
-        # ==================================
         # RESUME INTERRUPTED WORKFLOW
-        # ==================================
 
         elif choice == "2":
 
             snapshot = app.get_state(config)
 
-            # Check whether an interruption is pending
             pending = any(
                 task.interrupts
                 for task in snapshot.tasks

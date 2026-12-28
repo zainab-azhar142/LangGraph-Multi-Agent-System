@@ -3,80 +3,71 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.types import interrupt
 
 from state import AgentState
+from routing_schema import SupervisorDecision
+from llm_config import llm
+
 from agents.research_agent import research_agent
 from agents.math_agent import math_agent
 from tools.critical_tool import critical_operation
 
 
 # ==========================================
-# 1. SUPERVISOR NODE
+# 1. LLM-POWERED SUPERVISOR
 # ==========================================
+
+supervisor_llm = llm.with_structured_output(
+    SupervisorDecision
+)
+
 
 def supervisor(state: AgentState) -> dict:
 
-    query = state["user_query"].lower()
+    user_query = state["user_query"]
 
-    # Critical operation keywords
-    critical_keywords = [
-        "publish",
-        "delete",
-        "send",
-        "execute critical",
-        "approve operation",
-        "critical operation"
-    ]
+    system_prompt = """
+    You are the supervisor of a multi-agent AI system.
 
-    # Mathematical keywords
-    math_keywords = [
-        "calculate",
-        "math",
-        "multiply",
-        "divide",
-        "subtract",
-        "add",
-        "plus",
-        "minus",
-        "sum",
-        "product"
-    ]
+    Analyze the user's request and select exactly one agent.
 
-    # Check query type
-    is_critical = any(
-        word in query for word in critical_keywords
-    )
+    Available agents:
 
-    has_numbers = any(
-        char.isdigit() for char in query
-    )
+    1. math_agent:
+       Select for calculations, arithmetic,
+       mathematical problems and numerical reasoning.
 
-    has_math_keyword = any(
-        word in query for word in math_keywords
-    )
+    2. research_agent:
+       Select for explanations, educational questions,
+       research topics, summaries and general knowledge.
 
-    # Supervisor routing
-    if is_critical:
-        selected_agent = "critical_operation"
+    3. critical_operation:
+       Select only when the user explicitly requests
+       an action such as publishing, deleting, sending,
+       or executing a consequential operation.
 
-    elif has_numbers and (
-        has_math_keyword
-        or any(
-            symbol in query
-            for symbol in ["+", "*", "/", "%"]
-        )
-    ):
-        selected_agent = "math_agent"
+    Important rules:
+    - Understand the meaning and intent of the request.
+    - Do not select agents using keywords alone.
+    - Never classify an ordinary explanation as a
+      critical operation.
+    - If the request is ambiguous, select research_agent.
+    """
 
-    else:
-        selected_agent = "research_agent"
+    decision = supervisor_llm.invoke([
+        ("system", system_prompt),
+        ("human", user_query)
+    ])
 
-    print(
-        f"\nSupervisor selected: {selected_agent}"
-    )
+    selected_agent = decision.selected_agent
+
+    print("\nLLM Supervisor Decision:")
+    print("Selected Agent:", selected_agent)
+    print("Reasoning:", decision.reasoning)
 
     return {
         "next_agent": selected_agent,
         "messages": state["messages"] + [
-            f"Supervisor routed query to {selected_agent}"
+            f"LLM Supervisor selected {selected_agent}",
+            f"Reason: {decision.reasoning}"
         ],
         "execution_status": "routing"
     }
@@ -88,20 +79,17 @@ def supervisor(state: AgentState) -> dict:
 
 def critical_operation_node(state: AgentState) -> dict:
 
-    # Pause workflow and request human approval
     approval = interrupt({
         "message": "Human approval required!",
         "task": state["user_query"],
         "question": "Do you approve this critical operation?"
     })
 
-    # Read human decision
     if isinstance(approval, dict):
         approved = approval.get("approved", False)
     else:
         approved = bool(approval)
 
-    # Execute only after approval
     if approved:
 
         result = critical_operation(
@@ -120,7 +108,6 @@ def critical_operation_node(state: AgentState) -> dict:
             ]
         }
 
-    # Reject operation
     rejection_message = (
         "Critical operation rejected by human. "
         "The operation was not executed."
@@ -156,7 +143,6 @@ def build_graph(checkpointer=None):
 
     builder = StateGraph(AgentState)
 
-    # Register nodes
     builder.add_node("supervisor", supervisor)
 
     builder.add_node(
@@ -174,13 +160,8 @@ def build_graph(checkpointer=None):
         critical_operation_node
     )
 
-    # Entry point
-    builder.add_edge(
-        START,
-        "supervisor"
-    )
+    builder.add_edge(START, "supervisor")
 
-    # Supervisor routing
     builder.add_conditional_edges(
         "supervisor",
         route_to_agent,
@@ -191,14 +172,10 @@ def build_graph(checkpointer=None):
         }
     )
 
-    # End nodes
     builder.add_edge("research_agent", END)
     builder.add_edge("math_agent", END)
     builder.add_edge("critical_operation", END)
 
-    # Compile with persistent checkpointing
-    app = builder.compile(
+    return builder.compile(
         checkpointer=checkpointer
     )
-
-    return app
